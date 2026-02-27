@@ -1,0 +1,106 @@
+version: '3.8'
+
+services:
+  # PostgreSQL Database
+  db:
+    image: postgres:15-alpine
+    container_name: pasokwatch-db
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+      POSTGRES_DB: pasokwatch
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./migrations:/docker-entrypoint-initdb.d
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - pasokwatch-network
+
+  # Redis Cache & Queue
+  redis:
+    image: redis:7-alpine
+    container_name: pasokwatch-redis
+    ports:
+      - "6379:6379"
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - pasokwatch-network
+
+  # FastAPI Application
+  api:
+    build: .
+    container_name: pasokwatch-api
+    env_file: .env
+    ports:
+      - "8000:8000"
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/pasokwatch
+      REDIS_URL: redis://redis:6379/0
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
+    networks:
+      - pasokwatch-network
+
+  # Celery Worker (for async scraping tasks)
+  worker:
+    build: .
+    container_name: pasokwatch-worker
+    env_file: .env
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/pasokwatch
+      REDIS_URL: redis://redis:6379/0
+    command: celery -A app.worker.celery worker --loglevel=info
+    networks:
+      - pasokwatch-network
+
+  # Celery Beat (for scheduled scraping)
+  beat:
+    build: .
+    container_name: pasokwatch-beat
+    env_file: .env
+    volumes:
+      - .:/app
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgresql+asyncpg://postgres:postgres@db:5432/pasokwatch
+      REDIS_URL: redis://redis:6379/0
+    command: celery -A app.worker.celery beat --loglevel=info
+    networks:
+      - pasokwatch-network
+
+volumes:
+  postgres_data:
+  redis_data:
+
+networks:
+  pasokwatch-network:
+    driver: bridge
